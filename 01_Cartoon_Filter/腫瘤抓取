@@ -1,0 +1,1256 @@
+# ============================================================
+# Breast Ultrasound Image Classification
+# BUSI Dataset
+#
+# Task:
+# Binary classification
+# Normal = 0
+# Abnormal (Benign + Malignant) = 1
+#
+# This is an educational project, not a clinical diagnostic tool.
+# ============================================================
+
+
+# ============================================================
+# 01. 匯入套件與基本設定
+# ============================================================
+
+import os
+import csv
+import random
+from pathlib import Path
+
+import numpy as np
+import tensorflow as tf
+import matplotlib.pyplot as plt
+
+from sklearn.model_selection import train_test_split
+from sklearn.utils.class_weight import compute_class_weight
+
+from sklearn.metrics import (
+    confusion_matrix,
+    classification_report,
+    accuracy_score,
+    precision_score,
+    recall_score,
+    f1_score,
+    roc_auc_score,
+    roc_curve,
+    ConfusionMatrixDisplay
+)
+
+
+# 固定亂數種子，讓資料切分及模型初始化較容易重現
+SEED = 1234
+
+random.seed(SEED)
+np.random.seed(SEED)
+tf.random.set_seed(SEED)
+
+
+# ============================================================
+# 02. 設定資料集路徑與輸出路徑
+# ============================================================
+
+# 請修改成自己電腦中的 BUSI dataset 資料夾位置
+# 資料夾內應包含 normal、benign、malignant 三個資料夾
+
+DATASET_PATH = Path(
+    r"C:\Users\USER\Desktop\BUSI dataset"
+)
+
+# 專案輸出資料夾
+OUTPUT_PATH = Path("breast_ultrasound_results")
+OUTPUT_PATH.mkdir(parents=True, exist_ok=True)
+
+# 影像設定
+IMAGE_SIZE = (224, 224)
+BATCH_SIZE = 32
+EPOCHS = 40
+
+# 分類門檻
+CLASSIFICATION_THRESHOLD = 0.5
+
+
+# ============================================================
+# 03. 檢查資料夾是否存在
+# ============================================================
+
+normal_folder_path = DATASET_PATH / "normal"
+benign_folder_path = DATASET_PATH / "benign"
+malignant_folder_path = DATASET_PATH / "malignant"
+
+required_folders = [
+    normal_folder_path,
+    benign_folder_path,
+    malignant_folder_path
+]
+
+for folder in required_folders:
+
+    if not folder.exists():
+        raise FileNotFoundError(
+            f"找不到資料夾：{folder}"
+        )
+
+print("資料集路徑：", DATASET_PATH)
+print("資料夾檢查完成。")
+
+
+# ============================================================
+# 04. 定義影像讀取函式
+# ============================================================
+
+def load_data(folder_path, label, category_name):
+
+    image_list = []
+    label_list = []
+    category_list = []
+    filename_list = []
+
+    valid_extensions = (
+        ".png",
+        ".jpg",
+        ".jpeg"
+    )
+
+    file_list = sorted(
+        folder_path.iterdir(),
+        key=lambda x: x.name.lower()
+    )
+
+    for file_path in file_list:
+
+        # 排除非圖片檔案
+        if not file_path.is_file():
+            continue
+
+        if file_path.suffix.lower() not in valid_extensions:
+            continue
+
+        # 排除遮罩圖片，例如 benign (1)_mask.png
+        if file_path.stem.lower().endswith("_mask"):
+            continue
+
+        try:
+
+            image = tf.keras.utils.load_img(
+                file_path,
+                target_size=IMAGE_SIZE,
+                color_mode="rgb"
+            )
+
+            image_array = np.asarray(
+                image,
+                dtype=np.uint8
+            )
+
+            image_list.append(image_array)
+
+            label_list.append(label)
+
+            category_list.append(category_name)
+
+            filename_list.append(file_path.name)
+
+        except Exception as error:
+
+            print(
+                f"無法讀取圖片：{file_path.name}"
+            )
+
+            print("錯誤原因：", error)
+
+    return (
+        image_list,
+        label_list,
+        category_list,
+        filename_list
+    )
+
+
+# ============================================================
+# 05. 載入正常影像
+# ============================================================
+
+normal_images, normal_labels, normal_categories, normal_filenames = (
+    load_data(
+        normal_folder_path,
+        label=0,
+        category_name="Normal"
+    )
+)
+
+print("Normal images:", len(normal_images))
+
+
+# ============================================================
+# 06. 載入良性腫瘤影像
+# ============================================================
+
+benign_images, benign_labels, benign_categories, benign_filenames = (
+    load_data(
+        benign_folder_path,
+        label=1,
+        category_name="Benign"
+    )
+)
+
+print("Benign images:", len(benign_images))
+
+
+# ============================================================
+# 07. 載入惡性腫瘤影像
+# ============================================================
+
+malignant_images, malignant_labels, malignant_categories, malignant_filenames = (
+    load_data(
+        malignant_folder_path,
+        label=1,
+        category_name="Malignant"
+    )
+)
+
+print("Malignant images:", len(malignant_images))
+
+
+# ============================================================
+# 08. 檢查資料是否成功讀取
+# ============================================================
+
+if (
+    len(normal_images) == 0
+    or len(benign_images) == 0
+    or len(malignant_images) == 0
+):
+
+    raise ValueError(
+        "至少有一個類別沒有成功讀取影像，請檢查資料夾內容。"
+    )
+
+
+# ============================================================
+# 09. 合併三種類別的影像
+# ============================================================
+
+total_images = np.concatenate(
+    [
+        np.array(normal_images, dtype=np.uint8),
+        np.array(benign_images, dtype=np.uint8),
+        np.array(malignant_images, dtype=np.uint8)
+    ],
+    axis=0
+)
+
+print("Total images shape:", total_images.shape)
+
+
+# ============================================================
+# 10. 合併分類標籤
+# ============================================================
+
+total_labels = np.concatenate(
+    [
+        np.array(normal_labels, dtype=np.int32),
+        np.array(benign_labels, dtype=np.int32),
+        np.array(malignant_labels, dtype=np.int32)
+    ],
+    axis=0
+)
+
+print("Total labels shape:", total_labels.shape)
+
+
+# ============================================================
+# 11. 保留原始類別資訊
+# ============================================================
+
+total_categories = np.array(
+    normal_categories
+    + benign_categories
+    + malignant_categories
+)
+
+total_filenames = np.array(
+    normal_filenames
+    + benign_filenames
+    + malignant_filenames
+)
+
+print("\n===== Original Category Counts =====")
+
+print("Normal:", len(normal_images))
+print("Benign:", len(benign_images))
+print("Malignant:", len(malignant_images))
+
+print("Total:", len(total_images))
+
+
+# ============================================================
+# 12. 視覺化檢查原始影像
+# ============================================================
+
+sample_images = [
+    normal_images[0],
+    benign_images[0],
+    malignant_images[0]
+]
+
+sample_titles = [
+    "Normal",
+    "Benign",
+    "Malignant"
+]
+
+plt.figure(figsize=(12, 4))
+
+for i in range(3):
+
+    plt.subplot(1, 3, i + 1)
+
+    plt.imshow(sample_images[i])
+
+    plt.title(sample_titles[i])
+
+    plt.axis("off")
+
+plt.tight_layout()
+
+plt.savefig(
+    OUTPUT_PATH / "original_image_samples.png",
+    dpi=150
+)
+
+plt.show()
+
+
+# ============================================================
+# 13. 隨機打亂影像與標籤
+# ============================================================
+
+from sklearn.utils import shuffle
+
+(
+    shuffled_images,
+    shuffled_labels,
+    shuffled_categories,
+    shuffled_filenames
+) = shuffle(
+    total_images,
+    total_labels,
+    total_categories,
+    total_filenames,
+    random_state=SEED
+)
+
+print("Shuffled images:", shuffled_images.shape)
+print("Shuffled labels:", shuffled_labels.shape)
+
+
+# ============================================================
+# 14. 檢查二元分類數量
+# ============================================================
+
+unique_labels, label_counts = np.unique(
+    shuffled_labels,
+    return_counts=True
+)
+
+print("\n===== Binary Classification Counts =====")
+
+for label, count in zip(unique_labels, label_counts):
+
+    if label == 0:
+        name = "Normal"
+    else:
+        name = "Abnormal"
+
+    print(f"{name} ({label}): {count}")
+
+
+# ============================================================
+# 15. 切分訓練集、驗證集與測試集
+# ============================================================
+
+X = shuffled_images
+y = shuffled_labels
+
+# 第一階段：保留 20% 作為測試集
+(
+    X_train_val,
+    X_test,
+    y_train_val,
+    y_test,
+    categories_train_val,
+    categories_test,
+    filenames_train_val,
+    filenames_test
+) = train_test_split(
+    X,
+    y,
+    shuffled_categories,
+    shuffled_filenames,
+    test_size=0.2,
+    random_state=SEED,
+    stratify=y
+)
+
+# 第二階段：從剩餘 80% 中切出 20% 作為驗證集
+# 最終比例：訓練 64%、驗證 16%、測試 20%
+
+(
+    X_train,
+    X_val,
+    y_train,
+    y_val,
+    categories_train,
+    categories_val,
+    filenames_train,
+    filenames_val
+) = train_test_split(
+    X_train_val,
+    y_train_val,
+    categories_train_val,
+    filenames_train_val,
+    test_size=0.2,
+    random_state=SEED,
+    stratify=y_train_val
+)
+
+print("\n===== Dataset Split =====")
+
+print("Training:", X_train.shape, y_train.shape)
+print("Validation:", X_val.shape, y_val.shape)
+print("Testing:", X_test.shape, y_test.shape)
+
+
+# ============================================================
+# 16. 檢查切分後的類別比例
+# ============================================================
+
+def print_class_distribution(name, labels):
+
+    unique, counts = np.unique(
+        labels,
+        return_counts=True
+    )
+
+    print(f"\n{name}")
+
+    for label, count in zip(unique, counts):
+
+        category = (
+            "Normal"
+            if label == 0
+            else "Abnormal"
+        )
+
+        percentage = count / len(labels) * 100
+
+        print(
+            f"{category}: {count} "
+            f"({percentage:.2f}%)"
+        )
+
+
+print_class_distribution("Training Set", y_train)
+
+print_class_distribution("Validation Set", y_val)
+
+print_class_distribution("Testing Set", y_test)
+
+
+# ============================================================
+# 17. 影像正規化
+# ============================================================
+
+# 原始像素值範圍為 0~255
+# 將其轉換為 0~1
+
+X_train = X_train.astype("float32") / 255.0
+
+X_val = X_val.astype("float32") / 255.0
+
+X_test = X_test.astype("float32") / 255.0
+
+print("\n===== Normalization Check =====")
+
+print("Training range:", X_train.min(), X_train.max())
+
+print("Validation range:", X_val.min(), X_val.max())
+
+print("Testing range:", X_test.min(), X_test.max())
+
+
+# ============================================================
+# 18. 建立 CNN 模型
+# ============================================================
+
+from tensorflow.keras import layers, models
+
+# 資料增強只會在模型訓練階段啟用
+data_augmentation = models.Sequential(
+    [
+        layers.RandomFlip(
+            "horizontal",
+            seed=SEED
+        ),
+
+        layers.RandomRotation(
+            0.05,
+            seed=SEED
+        )
+    ],
+    name="data_augmentation"
+)
+
+model = models.Sequential(
+    [
+
+        layers.Input(
+            shape=(224, 224, 3)
+        ),
+
+        data_augmentation,
+
+        # 第一組卷積區塊
+        layers.Conv2D(
+            32,
+            (3, 3),
+            padding="same",
+            use_bias=False
+        ),
+
+        layers.BatchNormalization(),
+
+        layers.ReLU(),
+
+        layers.MaxPooling2D(
+            (2, 2)
+        ),
+
+        # 第二組卷積區塊
+        layers.Conv2D(
+            64,
+            (3, 3),
+            padding="same",
+            use_bias=False
+        ),
+
+        layers.BatchNormalization(),
+
+        layers.ReLU(),
+
+        layers.MaxPooling2D(
+            (2, 2)
+        ),
+
+        # 第三組卷積區塊
+        layers.Conv2D(
+            128,
+            (3, 3),
+            padding="same",
+            use_bias=False
+        ),
+
+        layers.BatchNormalization(),
+
+        layers.ReLU(),
+
+        layers.MaxPooling2D(
+            (2, 2)
+        ),
+
+        # 將特徵圖轉換成一維特徵
+        layers.GlobalAveragePooling2D(),
+
+        # 全連接層
+        layers.Dense(
+            64,
+            activation="relu"
+        ),
+
+        layers.Dropout(0.4),
+
+        # 二元分類輸出
+        layers.Dense(
+            1,
+            activation="sigmoid"
+        )
+
+    ],
+    name="Breast_Ultrasound_CNN"
+)
+
+model.summary()
+
+
+# ============================================================
+# 19. 編譯模型
+# ============================================================
+
+model.compile(
+
+    optimizer=tf.keras.optimizers.Adam(
+        learning_rate=0.0001
+    ),
+
+    loss="binary_crossentropy",
+
+    metrics=[
+
+        "accuracy",
+
+        tf.keras.metrics.Precision(
+            name="precision"
+        ),
+
+        tf.keras.metrics.Recall(
+            name="recall"
+        ),
+
+        tf.keras.metrics.AUC(
+            name="auc"
+        )
+
+    ]
+
+)
+
+print("Model compilation completed.")
+
+
+# ============================================================
+# 20. 設定類別權重
+# ============================================================
+
+classes = np.unique(y_train)
+
+class_weights = compute_class_weight(
+
+    class_weight="balanced",
+
+    classes=classes,
+
+    y=y_train
+
+)
+
+class_weight_dict = {
+
+    int(label): float(weight)
+
+    for label, weight in zip(
+        classes,
+        class_weights
+    )
+
+}
+
+print("Class weights:", class_weight_dict)
+
+
+# ============================================================
+# 21. 設定訓練回呼函式
+# ============================================================
+
+early_stopping = tf.keras.callbacks.EarlyStopping(
+
+    monitor="val_loss",
+
+    patience=6,
+
+    restore_best_weights=True
+
+)
+
+reduce_lr = tf.keras.callbacks.ReduceLROnPlateau(
+
+    monitor="val_loss",
+
+    factor=0.5,
+
+    patience=3,
+
+    min_lr=0.000001
+
+)
+
+callbacks = [
+
+    early_stopping,
+
+    reduce_lr
+
+]
+
+
+# ============================================================
+# 22. 訓練模型
+# ============================================================
+
+history = model.fit(
+
+    X_train,
+
+    y_train,
+
+    validation_data=(
+        X_val,
+        y_val
+    ),
+
+    epochs=EPOCHS,
+
+    batch_size=BATCH_SIZE,
+
+    class_weight=class_weight_dict,
+
+    callbacks=callbacks,
+
+    verbose=1
+
+)
+
+
+# ============================================================
+# 23. 儲存訓練歷史紀錄
+# ============================================================
+
+history_path = OUTPUT_PATH / "training_history.csv"
+
+history_keys = list(history.history.keys())
+
+with open(
+    history_path,
+    "w",
+    newline="",
+    encoding="utf-8-sig"
+) as file:
+
+    writer = csv.writer(file)
+
+    writer.writerow(
+        ["Epoch"] + history_keys
+    )
+
+    for i in range(len(history.history["loss"])):
+
+        row = [i + 1]
+
+        for key in history_keys:
+
+            row.append(
+                history.history[key][i]
+            )
+
+        writer.writerow(row)
+
+
+# ============================================================
+# 24. 繪製訓練準確率與損失曲線
+# ============================================================
+
+plt.figure(figsize=(12, 5))
+
+# 準確率
+plt.subplot(1, 2, 1)
+
+plt.plot(
+    history.history["accuracy"],
+    label="Training Accuracy"
+)
+
+plt.plot(
+    history.history["val_accuracy"],
+    label="Validation Accuracy"
+)
+
+plt.title("Model Accuracy")
+
+plt.xlabel("Epoch")
+
+plt.ylabel("Accuracy")
+
+plt.legend()
+
+
+# 損失
+plt.subplot(1, 2, 2)
+
+plt.plot(
+    history.history["loss"],
+    label="Training Loss"
+)
+
+plt.plot(
+    history.history["val_loss"],
+    label="Validation Loss"
+)
+
+plt.title("Model Loss")
+
+plt.xlabel("Epoch")
+
+plt.ylabel("Loss")
+
+plt.legend()
+
+plt.tight_layout()
+
+plt.savefig(
+    OUTPUT_PATH / "training_curves.png",
+    dpi=150
+)
+
+plt.show()
+
+
+# ============================================================
+# 25. 測試集評估
+# ============================================================
+
+test_results = model.evaluate(
+
+    X_test,
+
+    y_test,
+
+    return_dict=True,
+
+    verbose=1
+
+)
+
+print("\n===== Test Results =====")
+
+for metric, value in test_results.items():
+
+    print(
+        f"{metric}: {value:.4f}"
+    )
+
+
+# ============================================================
+# 26. 取得預測機率與分類結果
+# ============================================================
+
+y_pred_probability = model.predict(
+    X_test,
+    verbose=1
+).ravel()
+
+y_pred = (
+    y_pred_probability >= CLASSIFICATION_THRESHOLD
+).astype(int)
+
+
+# ============================================================
+# 27. 混淆矩陣
+# ============================================================
+
+cm = confusion_matrix(
+    y_test,
+    y_pred,
+    labels=[0, 1]
+)
+
+print("\n===== Confusion Matrix =====")
+
+print(cm)
+
+disp = ConfusionMatrixDisplay(
+
+    confusion_matrix=cm,
+
+    display_labels=[
+        "Normal",
+        "Abnormal"
+    ]
+
+)
+
+disp.plot()
+
+plt.title("Confusion Matrix")
+
+plt.tight_layout()
+
+plt.savefig(
+    OUTPUT_PATH / "confusion_matrix.png",
+    dpi=150
+)
+
+plt.show()
+
+
+# ============================================================
+# 28. 分類評估報告
+# ============================================================
+
+print("\n===== Classification Report =====")
+
+report = classification_report(
+
+    y_test,
+
+    y_pred,
+
+    labels=[0, 1],
+
+    target_names=[
+        "Normal",
+        "Abnormal"
+    ],
+
+    zero_division=0
+
+)
+
+print(report)
+
+with open(
+    OUTPUT_PATH / "classification_report.txt",
+    "w",
+    encoding="utf-8"
+) as file:
+
+    file.write(report)
+
+
+# ============================================================
+# 29. 計算其他評估指標
+# ============================================================
+
+accuracy = accuracy_score(
+    y_test,
+    y_pred
+)
+
+precision = precision_score(
+    y_test,
+    y_pred,
+    zero_division=0
+)
+
+recall = recall_score(
+    y_test,
+    y_pred,
+    zero_division=0
+)
+
+f1 = f1_score(
+    y_test,
+    y_pred,
+    zero_division=0
+)
+
+auc_score = roc_auc_score(
+    y_test,
+    y_pred_probability
+)
+
+print("\n===== Evaluation Metrics =====")
+
+print("Accuracy:", round(accuracy, 4))
+
+print("Precision:", round(precision, 4))
+
+print("Recall:", round(recall, 4))
+
+print("F1-score:", round(f1, 4))
+
+print("ROC-AUC:", round(auc_score, 4))
+
+
+# ============================================================
+# 30. 繪製 ROC 曲線
+# ============================================================
+
+fpr, tpr, thresholds = roc_curve(
+    y_test,
+    y_pred_probability
+)
+
+plt.figure(figsize=(7, 6))
+
+plt.plot(
+    fpr,
+    tpr,
+    label=f"ROC-AUC = {auc_score:.4f}"
+)
+
+plt.plot(
+    [0, 1],
+    [0, 1],
+    linestyle="--",
+    label="Random Classifier"
+)
+
+plt.xlabel("False Positive Rate")
+
+plt.ylabel("True Positive Rate")
+
+plt.title("ROC Curve")
+
+plt.legend()
+
+plt.grid()
+
+plt.tight_layout()
+
+plt.savefig(
+    OUTPUT_PATH / "roc_curve.png",
+    dpi=150
+)
+
+plt.show()
+
+
+# ============================================================
+# 31. 錯誤分類影像分析
+# ============================================================
+
+error_path = OUTPUT_PATH / "misclassified_images"
+
+error_path.mkdir(
+    parents=True,
+    exist_ok=True
+)
+
+misclassified_indices = np.where(
+    y_test != y_pred
+)[0]
+
+print("\n===== Misclassified Images =====")
+
+print(
+    "Number of misclassified images:",
+    len(misclassified_indices)
+)
+
+# 儲存錯誤分類影像及預測資訊
+prediction_csv_path = (
+    OUTPUT_PATH / "test_predictions.csv"
+)
+
+with open(
+    prediction_csv_path,
+    "w",
+    newline="",
+    encoding="utf-8-sig"
+) as file:
+
+    writer = csv.writer(file)
+
+    writer.writerow(
+        [
+            "Filename",
+            "Original Category",
+            "Actual Label",
+            "Predicted Label",
+            "Predicted Probability",
+            "Correct"
+        ]
+    )
+
+    for i in range(len(y_test)):
+
+        actual = int(y_test[i])
+
+        predicted = int(y_pred[i])
+
+        correct = actual == predicted
+
+        writer.writerow(
+            [
+                filenames_test[i],
+                categories_test[i],
+                actual,
+                predicted,
+                float(y_pred_probability[i]),
+                correct
+            ]
+        )
+
+        # 只儲存錯誤分類影像
+        if not correct:
+
+            image = X_test[i]
+
+            filename = (
+                f"actual_{actual}_"
+                f"predicted_{predicted}_"
+                f"{i}.png"
+            )
+
+            plt.imsave(
+                error_path / filename,
+                image
+            )
+
+
+# ============================================================
+# 32. 顯示部分錯誤分類影像
+# ============================================================
+
+if len(misclassified_indices) > 0:
+
+    display_count = min(
+        6,
+        len(misclassified_indices)
+    )
+
+    plt.figure(
+        figsize=(12, 8)
+    )
+
+    for position, index in enumerate(
+        misclassified_indices[:display_count]
+    ):
+
+        plt.subplot(
+            2,
+            3,
+            position + 1
+        )
+
+        plt.imshow(
+            X_test[index]
+        )
+
+        actual_name = (
+            "Normal"
+            if y_test[index] == 0
+            else "Abnormal"
+        )
+
+        predicted_name = (
+            "Normal"
+            if y_pred[index] == 0
+            else "Abnormal"
+        )
+
+        plt.title(
+            f"Actual: {actual_name}\n"
+            f"Predicted: {predicted_name}"
+        )
+
+        plt.axis("off")
+
+    plt.tight_layout()
+
+    plt.savefig(
+        OUTPUT_PATH / "misclassified_samples.png",
+        dpi=150
+    )
+
+    plt.show()
+
+else:
+
+    print(
+        "No misclassified images in the test set."
+    )
+
+
+# ============================================================
+# 33. 儲存模型
+# ============================================================
+
+model_save_path = (
+    OUTPUT_PATH / "breast_ultrasound_binary_cnn.keras"
+)
+
+model.save(
+    model_save_path
+)
+
+print("\nModel saved:", model_save_path)
+
+
+# ============================================================
+# 34. 儲存評估摘要
+# ============================================================
+
+summary_path = (
+    OUTPUT_PATH / "evaluation_summary.txt"
+)
+
+with open(
+    summary_path,
+    "w",
+    encoding="utf-8"
+) as file:
+
+    file.write("Breast Ultrasound Binary Classification\n")
+
+    file.write("---------------------------------------\n")
+
+    file.write(
+        f"Total Images: {len(total_images)}\n"
+    )
+
+    file.write(
+        f"Normal Images: {len(normal_images)}\n"
+    )
+
+    file.write(
+        f"Benign Images: {len(benign_images)}\n"
+    )
+
+    file.write(
+        f"Malignant Images: {len(malignant_images)}\n"
+    )
+
+    file.write(
+        f"Training Images: {len(X_train)}\n"
+    )
+
+    file.write(
+        f"Validation Images: {len(X_val)}\n"
+    )
+
+    file.write(
+        f"Testing Images: {len(X_test)}\n"
+    )
+
+    file.write("\nEvaluation Metrics\n")
+
+    file.write(
+        f"Accuracy: {accuracy:.4f}\n"
+    )
+
+    file.write(
+        f"Precision: {precision:.4f}\n"
+    )
+
+    file.write(
+        f"Recall: {recall:.4f}\n"
+    )
+
+    file.write(
+        f"F1-score: {f1:.4f}\n"
+    )
+
+    file.write(
+        f"ROC-AUC: {auc_score:.4f}\n"
+    )
+
+    file.write(
+        f"Misclassified Images: "
+        f"{len(misclassified_indices)}\n"
+    )
+
+
+# ============================================================
+# 35. 完成
+# ============================================================
+
+print("\n===================================")
+
+print("Breast Ultrasound CNN Project Completed.")
+
+print("Output folder:", OUTPUT_PATH.resolve())
+
+print("===================================")
