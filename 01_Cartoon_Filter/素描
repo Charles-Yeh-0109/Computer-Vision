@@ -1,0 +1,51 @@
+
+import cv2
+
+
+def pencil(image):
+
+    height_M = 750
+    height, width, _ = image.shape
+    ratio = height_M / height
+    width = int(width * ratio)
+    height = height_M
+
+    img_resize = cv2.resize(image, (width, height))
+
+    # 彩色轉灰階
+    img_gray = cv2.cvtColor(
+        img_resize, cv2.COLOR_BGR2GRAY
+    )
+
+    # 反轉灰階
+    inverted_gray = 230 - img_gray
+
+    # 高斯模糊
+    blurred_img = cv2.GaussianBlur(
+        inverted_gray, (21, 21), 0
+    )
+
+    # 再次反轉
+    inverted_blurred = 1 - blurred_img
+
+    # 圖像除法處理，產生素描效果
+    sketch = cv2.divide(
+        img_gray, inverted_blurred, scale=256
+    )
+
+    return sketch
+
+
+if __name__ == '__main__':
+
+    path = "C:/ocean.jpg"
+    img = cv2.imread(path)
+
+    if img is None:
+        print("讀取失敗，請確認圖片路徑")
+    else:
+        sketch = pencil(img)
+
+        cv2.imshow('Sketch', sketch)
+        cv2.waitKey(0)
+        cv2.destroyAllWindows()
